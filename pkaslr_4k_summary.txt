@@ -1,0 +1,89 @@
+========================================================================================================================
+SAMSUNG PHYSICAL KASLR ANALYSIS EXPORT
+Target Environment : AArch64 Android (Samsung Knox)
+Kernel Versions    : Linux Kernel 5.10 - 6.12
+Page Configuration : 4 KB Page Size (CONFIG_ARM64_4K_PAGES)
+Base Floor Limit   : 0xa8010000
+========================================================================================================================
+
+1. TECHNICAL ROOT CAUSE OF ENTROPY COLLAPSE
+------------------------------------------------------------------------------------------------------------------------
+The severe reduction of physical KASLR entropy down to exactly 64 discrete structural slots is an architectural
+consequence of the interaction between Linux kernel layout constraints and Samsung RKP (Real-time Kernel Protection).
+
+* The 32 KB (0x8000) Stride Constraint:
+  Under a 4 KB page size framework, a 0x8000 step corresponds directly to exactly 8 contiguous physical pages 
+  (8 * 4 KB = 32 KB). Shifting the kernel configuration in clean multiples of 32 KB satisfies the alignment mandates 
+  of 'arch/arm64/kernel/kaslr.c', guaranteeing that early Stage 1 virtual-to-physical page descriptors map without 
+  sub-page penalties or runtime memory translation corruption.
+
+* The 2 MB RKP Translation Window Boundary:
+  Samsung's RKP hypervisor operates at the EL2 exception level. To maintain high CPU Translation Lookaside Buffer 
+  (TLB) caching performance and minimize translation thrashing, RKP blocks and tracks the kernel code section 
+  (_text to _etext) inside massive 2 MB section block descriptors (Huge Pages) rather than granular 4 KB entries.
+  Because the bootloader cannot allow the kernel baseline to drift across an active 2 MB PMD page directory threshold 
+  without fracturing a block entry—inducing huge overhead or a hypervisor access trap—the entire pseudo-random 
+  sliding space is strictly confined within a single 2 MB maximum allocation window (0x200000 bytes).
+
+* The Mathematical Reduction:
+  Dividing the hard block ceiling by the micro-shifting layout stride yields a simple, fixed equation:
+  
+  Total Slots = Maximum Block Window Size / Stride Granularity
+  Total Slots = 2 MB / 32 KB = 0x200000 / 0x8000 = 64 Choices
+
+
+2. THE COMPLETE 64-SLOT PHYSICAL ADDRESS TARGET MATRIX
+------------------------------------------------------------------------------------------------------------------------
+Calculating directly upward from your designated 0xa8010000 memory floor at a strict 32 KB stride yields the precise
+hexadecimal physical destinations where the base line of the running kernel must settle:
+
+[ Slots 01 - 16 ]
+01: 0xa8010000    05: 0xa8030000    09: 0xa8050000    13: 0xa8070000
+02: 0xa8018000    06: 0xa8038000    10: 0xa8058000    14: 0xa8078000
+03: 0xa8020000    07: 0xa8040000    11: 0xa8060000    15: 0xa8080000
+04: 0xa8028000    08: 0xa8048000    12: 0xa8068000    16: 0xa8088000
+
+[ Slots 17 - 32 ]
+17: 0xa8090000    21: 0xa80b0000    25: 0xa80d0000    29: 0xa80f0000
+18: 0xa8098000    22: 0xa80b8000    26: 0xa80d8000    30: 0xa80f8000
+19: 0xa80a0000    23: 0xa80c0000    27: 0xa80e0000    31: 0xa8100000
+20: 0xa80a8000    24: 0xa80c8000    28: 0xa80e8000    32: 0xa8108000
+
+[ Slots 33 - 48 ]
+33: 0xa8110000    37: 0xa8130000    41: 0xa8150000    45: 0xa8170000
+34: 0xa8118000    38: 0xa8138000    42: 0xa8158000    46: 0xa8178000
+35: 0xa8120000    39: 0xa8140000    43: 0xa8160000    47: 0xa8180000
+36: 0xa8128000    40: 0xa8148000    44: 0xa8168000    48: 0xa8188000
+
+[ Slots 49 - 64 ]
+49: 0xa8190000    53: 0xa81b0000    57: 0xa81d0000    61: 0xa81f0000
+50: 0xa8198000    54: 0xa81b8000    58: 0xa81d8000    62: 0xa81f8000
+51: 0xa81a0000    55: 0xa81c0000    59: 0xa81e0000    63: 0xa8200000
+52: 0xa81a8000    56: 0xa81cc000    60: 0xa81e8000    64: 0xa8208000
+
+
+3. MONOLITHIC KERNEL MEMORY BOUNDARY ARCHITECTURE
+------------------------------------------------------------------------------------------------------------------------
+Because modern Android kernels across LTS branches (5.10, 5.15, 6.1, 6.6, up to early 6.12 code bases) maintain a 
+strictly contiguous image layout structure, finding the layout follows a clean deterministic map:
+
++----------------------------------------------------------------------------------------------------------------------+
+| [ 0xa8010000 Base Floor ] ---> Micro-KASLR 2 MB Maximum Alignment Window Boundary                                    |
++----------------------------------------------------------------------------------------------------------------------+
+|  ==> Base + Selected Slot Offset  :: _text / _stext (Code Segment - Read-Blocked by RKP EL2)                         |
++----------------------------------------------------------------------------------------------------------------------+
+|  ==> Base + Selected Slot + Fixed :: .rodata (Static constants - Trapped / Read-Protected)                           |
++----------------------------------------------------------------------------------------------------------------------+
+|  ==> Base + Selected Slot + Fixed :: .data / .bss / Page Directories (Target Writable Data Region)                    |
++----------------------------------------------------------------------------------------------------------------------+
+
+* Bypassing Code Invisibility:
+  Since RKP enforces absolute read and execution blocks on kernel code segments from outside contexts, an exploit 
+  cannot scan for text headers. Instead, it leverages the fixed compile-time offset separating the code layers from 
+  the writable memory chunks (.data/.bss). The exploit script adds the fixed data offset to each of the 64 slots.
+
+* Guaranteed Probing Safety:
+  Because the entirety of this 2 MB micro-window boundary lies completely inside valid, system-allocated DRAM, 
+  running up to 64 consecutive data-signature reads carries zero hardware fault or MMIO exception risk. The script 
+  can safely identify the data layout signature and reverse the math to accurately pin down the active kernel base.
+========================================================================================================================
